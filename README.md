@@ -30,8 +30,7 @@ The `dependabot-auto-merge.yml` workflow merges each pull request that has only 
 The action pins are in `.github/actions/`, so the token of the workflow job can merge their updates.
 That job waits for 20 minutes. If the checks pass later, run the job again.
 A merge with that token does not start the workflows on `main`, so a second job starts them.
-An update that changes a workflow file uses auto-merge and the `omkhar-automerge` GitHub App, with its `AUTOMERGE_APP_CLIENT_ID` and `AUTOMERGE_APP_PRIVATE_KEY` Dependabot secrets.
-The repository settings must also allow auto-merge.
+Keep each action pin in `.github/actions/`: the workflow does not merge a change to a workflow file.
 
 ## Readiness contract
 
