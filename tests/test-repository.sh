@@ -81,13 +81,14 @@ check_action_pins() {
   local uses_ref
 
   while IFS= read -r workflow; do
-    require_text "${workflow}" "runs-on: ubuntu-24.04"
+    [[ "${workflow}" == */actions/* ]] || require_text "${workflow}" "runs-on: ubuntu-24.04"
     while IFS= read -r uses_ref; do
-      if [[ ! "${uses_ref}" =~ @[0-9a-f]{40}$ ]]; then
+      # The `$/` prefix loads an action of this repository at the running commit.
+      if [[ ! "${uses_ref}" =~ @[0-9a-f]{40}$ && ! "${uses_ref}" =~ ^\$/\.github/actions/[a-z-]+$ ]]; then
         fail "${workflow} has an action that is not pinned to a full commit: ${uses_ref}"
       fi
-    done < <(sed -n 's/^[[:space:]]*uses:[[:space:]]*\([^[:space:]#]*\).*$/\1/p' "${workflow}")
-  done < <(find "${REPO_DIR}/.github/workflows" -type f -name '*.yml' -print | sort)
+    done < <(sed -En 's/^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*([^[:space:]#]*).*$/\2/p' "${workflow}")
+  done < <(find "${REPO_DIR}/.github/workflows" "${REPO_DIR}/.github/actions" -type f \( -name '*.yml' -o -name '*.yaml' \) -print | sort)
 }
 
 check_document_inventory() {
@@ -139,9 +140,11 @@ main() {
   require_text "${REPO_DIR}/.github/workflows/validate.yml" "bash tests/test-repository.sh"
   require_text "${REPO_DIR}/.github/workflows/validate.yml" "bash tests/test-systemd.sh"
   require_text "${REPO_DIR}/.github/workflows/validate.yml" 'REQUIRE_SYSTEMD_ANALYZE: "1"'
-  require_text "${REPO_DIR}/.github/workflows/zizmor.yml" "uses: zizmorcore/zizmor-action@"
+  require_text "${REPO_DIR}/.github/actions/zizmor/action.yml" "uses: zizmorcore/zizmor-action@"
+  require_text "${REPO_DIR}/.github/workflows/zizmor.yml" 'uses: $/.github/actions/zizmor'
   require_text "${REPO_DIR}/.github/dependabot.yml" 'package-ecosystem: "github-actions"'
   require_text "${REPO_DIR}/.github/dependabot.yml" "default-days: 5"
+  require_text "${REPO_DIR}/.github/dependabot.yml" '"/.github/actions/*"'
   require_text "${REPO_DIR}/.github/workflows/dependabot-auto-merge.yml" "gh pr merge --auto --squash"
   require_text "${readme}" "dependabot-auto-merge.yml"
 

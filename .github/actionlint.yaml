@@ -1,0 +1,6 @@
+# actionlint 1.7.12 does not know the `$/` reference, which loads an action of this repository
+# at the running commit.
+paths:
+  .github/workflows/*.yml:
+    ignore:
+      - 'specifying action "\$/\.github/actions/[a-z-]+" in invalid format because ref is missing'
