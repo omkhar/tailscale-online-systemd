@@ -23,6 +23,7 @@ jobs:
     timeout-minutes: 5
     if: >
       github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.sender.login == 'dependabot[bot]' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.draft == false
     permissions:
@@ -36,12 +37,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PULL: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          others="$(gh api --paginate "${PULL}/commits" --jq '.[]
-            | select(.author.login != "dependabot[bot]" or .committer.login != "web-flow"
-                or .commit.verification.verified != true) | .sha')"
           files="$(gh api --paginate "${PULL}/files" --jq '.[] | .filename, (.previous_filename // empty)')"
-          if [[ -n "${others}" ]]; then
+          commits="$(gh api --paginate "${PULL}/commits" --jq '.[] | "\(.sha) \(.author.login == "dependabot[bot]"
+            and .committer.login == "web-flow" and .commit.verification.verified == true)"')"
+          if [[ "${commits##*$'\n'}" != "${SHA} "* ]]; then
+            echo "::notice::The pull request has a newer head commit. The run for that commit decides."
+            path=none
+          elif grep -qv ' true$' <<<"${commits}"; then
             echo "::notice::A commit is not a signed Dependabot commit. This workflow does not merge it."
             path=none
           elif grep -q '^\.github/workflows/' <<<"${files}"; then
@@ -70,11 +74,27 @@ jobs:
         name: Merge after the required checks pass
         env:
           GH_TOKEN: ${{ github.token }}
+          REPO: repos/${{ github.repository }}
           PULL: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}
           SHA: ${{ github.event.pull_request.head.sha }}
         # GitHub refuses the merge until each required check passes on this head commit.
+        # Without a required check it would merge at once, so the job stops first.
         run: |
+          classic="$(gh api "${REPO}/branches/main" --jq '.protection.required_status_checks.checks | length')"
+          rules="$(gh api "${REPO}/rules/branches/main" --jq '[.[] | select(.type == "required_status_checks")
+            | .parameters.required_status_checks[]] | length')"
+          if ((classic + rules == 0)); then
+            echo "::error::main requires no status check, so this job does not merge."
+            exit 1
+          fi
+          answer=""
           for _ in {1..80}; do
+            # The merge call names the head commit but not the base, so a changed base must stop it.
+            base="$(gh api "${PULL}" --jq .base.ref)" || { sleep 15; continue; }
+            if [[ "${base}" != main ]]; then
+              echo "::error::The pull request no longer targets main."
+              exit 1
+            fi
             if answer="$(gh api -X PUT "${PULL}/merge" -f merge_method=squash -f sha="${SHA}" 2>&1)"; then
               echo "merged=true" >> "${GITHUB_OUTPUT}"; exit 0
             fi
