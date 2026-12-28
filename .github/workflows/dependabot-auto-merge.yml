@@ -17,14 +17,46 @@ concurrency:
 permissions: {}
 
 jobs:
-  dependabot:
-    name: Auto-Merge Dependabot PRs
+  route:
+    name: Choose how to merge
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     if: >
       github.event.pull_request.user.login == 'dependabot[bot]' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.draft == false
+    permissions:
+      pull-requests: read # Read the commits and the files of the pull request.
+    outputs:
+      path: ${{ steps.route.outputs.path }}
+    steps:
+      # The token of a job cannot merge a change to a workflow file. The App can.
+      - id: route
+        name: Read the commits and the files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PULL: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}
+        run: |
+          others="$(gh api --paginate "${PULL}/commits" --jq '.[]
+            | select(.author.login != "dependabot[bot]" or .committer.login != "web-flow"
+                or .commit.verification.verified != true) | .sha')"
+          files="$(gh api --paginate "${PULL}/files" --jq '.[] | .filename, (.previous_filename // empty)')"
+          if [[ -n "${others}" ]]; then
+            echo "::notice::A commit is not a signed Dependabot commit. This workflow does not merge it. Disable auto-merge if it is on."
+            path=none
+          elif grep -q '^\.github/workflows/' <<<"${files}"; then
+            path=app
+          else
+            path=token
+          fi
+          echo "path=${path}" >> "${GITHUB_OUTPUT}"
+
+  dependabot:
+    name: Auto-Merge Dependabot PRs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    needs: route
+    if: needs.route.outputs.path == 'app'
     steps:
       - id: secrets
         name: Check App secrets
@@ -75,3 +107,66 @@ jobs:
             esac
           done
           exit 1
+
+  # This job checks out nothing and runs no code from the pull request. It merges by itself:
+  # auto-merge could merge after the job ends, and then no workflow starts on main.
+  token:
+    name: Merge with the token of the job
+    needs: route
+    if: needs.route.outputs.path == 'token'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write # Merge the update.
+      pull-requests: write # Merge the update.
+    outputs:
+      merged: ${{ steps.merge.outputs.merged }}
+    steps:
+      - id: merge
+        name: Merge after the required checks pass
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PULL: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        # GitHub refuses the merge until each required check passes on this head commit.
+        run: |
+          for _ in {1..80}; do
+            if answer="$(gh api -X PUT "${PULL}/merge" -f merge_method=squash -f sha="${SHA}" 2>&1)"; then
+              echo "merged=true" >> "${GITHUB_OUTPUT}"; exit 0
+            fi
+            state="$(gh api "${PULL}" --jq 'if .merged then "merged" else .state end')" || state=unknown
+            case "${state}" in
+              merged) echo "merged=true" >> "${GITHUB_OUTPUT}"; exit 0 ;;
+              closed) exit 0 ;;
+            esac
+            sleep 15
+          done
+          printf '%s\n' "${answer}" >&2
+          echo "::error::The pull request did not merge in 20 minutes. Run this job again after the checks pass."
+          exit 1
+
+  # A merge with the token of a job starts no push workflow. A dispatch is the exception.
+  main-workflows:
+    name: Start the workflows on main
+    needs: token
+    if: always() && needs.token.outputs.merged == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write # Start the workflows.
+    steps:
+      - name: Start each workflow that a push to main starts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          failed=0
+          for workflow in validate.yml zizmor.yml; do
+            for attempt in 1 2 3 4 5; do
+              if gh workflow run "${workflow}" --ref main; then continue 2; fi
+              sleep "$((attempt * 5))"
+            done
+            echo "::error::${workflow} did not start on main."
+            failed=1
+          done
+          exit "${failed}"

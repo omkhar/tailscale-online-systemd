@@ -23,12 +23,14 @@ Check the installed units before you use an example on a different package.
 
 No application runtime is in this repository.
 The validation workflow uses Ubuntu 24.04, Bash, ShellCheck, and `systemd-analyze`.
-Every action is pinned to a full commit SHA; the workflow files record the versions.
+Every action is pinned to a full commit SHA; the workflow and action files record the versions.
 Dependabot checks GitHub Actions each day.
 Each Dependabot update waits for a five-day cooldown.
-The `dependabot-auto-merge.yml` workflow enables auto-merge for each Dependabot pull request.
-GitHub merges the pull request after the required checks pass.
-The workflow does nothing until the `omkhar-automerge` GitHub App is installed on the repository and the `AUTOMERGE_APP_CLIENT_ID` and `AUTOMERGE_APP_PRIVATE_KEY` Dependabot secrets exist.
+The `dependabot-auto-merge.yml` workflow merges each pull request that has only Dependabot commits, after the required checks pass.
+The action pins are in `.github/actions/`, so the token of the workflow job can merge their updates.
+That job waits for 20 minutes. If the checks pass later, run the job again.
+A merge with that token does not start the workflows on `main`, so a second job starts them.
+An update that changes a workflow file uses auto-merge and the `omkhar-automerge` GitHub App, with its `AUTOMERGE_APP_CLIENT_ID` and `AUTOMERGE_APP_PRIVATE_KEY` Dependabot secrets.
 The repository settings must also allow auto-merge.
 
 ## Readiness contract
