@@ -145,8 +145,14 @@ main() {
   require_text "${REPO_DIR}/.github/dependabot.yml" 'package-ecosystem: "github-actions"'
   require_text "${REPO_DIR}/.github/dependabot.yml" "default-days: 5"
   require_text "${REPO_DIR}/.github/dependabot.yml" '"/.github/actions/*"'
-  require_text "${REPO_DIR}/.github/workflows/dependabot-auto-merge.yml" "gh pr merge --auto --squash"
+  require_text "${REPO_DIR}/.github/workflows/dependabot-auto-merge.yml" "-f merge_method=squash -f sha="
   require_text "${readme}" "dependabot-auto-merge.yml"
+  if grep -R -Fq -- "secrets." "${REPO_DIR}/.github"; then
+    fail "a workflow reads a stored secret"
+  fi
+  if grep -R -Eq '^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*[^$[:space:]]' "${REPO_DIR}/.github/workflows"; then
+    fail "a workflow holds an action pin that the job token cannot update"
+  fi
 
   if grep -R -Fq -- "ubuntu-latest" "${REPO_DIR}/.github/workflows"; then
     fail "a workflow uses the floating ubuntu-latest runner"

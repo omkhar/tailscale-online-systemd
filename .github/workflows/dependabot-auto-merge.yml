@@ -18,7 +18,7 @@ permissions: {}
 
 jobs:
   route:
-    name: Choose how to merge
+    name: Decide whether to merge
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     if: >
@@ -30,7 +30,7 @@ jobs:
     outputs:
       path: ${{ steps.route.outputs.path }}
     steps:
-      # The token of a job cannot merge a change to a workflow file. The App can.
+      # The token of a job cannot merge a change to a workflow file.
       - id: route
         name: Read the commits and the files
         env:
@@ -42,71 +42,15 @@ jobs:
                 or .commit.verification.verified != true) | .sha')"
           files="$(gh api --paginate "${PULL}/files" --jq '.[] | .filename, (.previous_filename // empty)')"
           if [[ -n "${others}" ]]; then
-            echo "::notice::A commit is not a signed Dependabot commit. This workflow does not merge it. Disable auto-merge if it is on."
+            echo "::notice::A commit is not a signed Dependabot commit. This workflow does not merge it."
             path=none
           elif grep -q '^\.github/workflows/' <<<"${files}"; then
-            path=app
+            echo "::notice::The update changes a workflow file. Move the pin to .github/actions, or merge this pull request by hand."
+            path=none
           else
             path=token
           fi
           echo "path=${path}" >> "${GITHUB_OUTPUT}"
-
-  dependabot:
-    name: Auto-Merge Dependabot PRs
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    needs: route
-    if: needs.route.outputs.path == 'app'
-    steps:
-      - id: secrets
-        name: Check App secrets
-        env:
-          # A Dependabot-triggered run reads only Dependabot secrets.
-          APP_CLIENT_ID: ${{ secrets.AUTOMERGE_APP_CLIENT_ID }} # zizmor: ignore[secrets-outside-env] Dependabot runs read only Dependabot secrets
-          APP_PRIVATE_KEY: ${{ secrets.AUTOMERGE_APP_PRIVATE_KEY }} # zizmor: ignore[secrets-outside-env] Dependabot runs read only Dependabot secrets
-        run: |
-          if [[ -z "${APP_CLIENT_ID}" || -z "${APP_PRIVATE_KEY}" ]]; then
-            echo "::notice::Dependabot auto-merge is inactive until AUTOMERGE_APP_CLIENT_ID and AUTOMERGE_APP_PRIVATE_KEY exist as Dependabot secrets."
-            exit 0
-          fi
-          echo "present=true" >> "${GITHUB_OUTPUT}"
-
-      # A merge made with github.token does not trigger the push-to-main build
-      # workflow. A merge made with the App token does.
-      - id: app-token
-        if: steps.secrets.outputs.present == 'true'
-        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
-        with:
-          client-id: ${{ secrets.AUTOMERGE_APP_CLIENT_ID }} # zizmor: ignore[secrets-outside-env] Dependabot runs read only Dependabot secrets
-          private-key: ${{ secrets.AUTOMERGE_APP_PRIVATE_KEY }} # zizmor: ignore[secrets-outside-env] Dependabot runs read only Dependabot secrets
-          permission-contents: write
-          permission-pull-requests: write
-          # GitHub Actions bumps edit files under .github/workflows.
-          permission-workflows: write
-
-      - name: Enable auto-merge for Dependabot PR
-        if: steps.secrets.outputs.present == 'true'
-        env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          PR_URL: ${{ github.event.pull_request.html_url }}
-          SHA: ${{ github.event.pull_request.head.sha }}
-        # When two updates become mergeable together, the second can see
-        # "Base branch was modified" or a merge state GitHub is still
-        # recomputing. Both clear within seconds, so retry those briefly.
-        run: |
-          for attempt in 1 2 3 4 5; do
-            if out=$(gh pr merge --auto --squash --delete-branch --match-head-commit "$SHA" "$PR_URL" 2>&1); then
-              printf '%s\n' "$out"
-              exit 0
-            fi
-            printf '%s\n' "$out" >&2
-            case "$out" in
-              *"Base branch was modified"* | *"is in unstable status"* | *"is in clean status"* | *"is in unknown status"*)
-                [[ "$attempt" -lt 5 ]] && sleep $((attempt * 10)) ;;
-              *) exit 1 ;;
-            esac
-          done
-          exit 1
 
   # This job checks out nothing and runs no code from the pull request. It merges by itself:
   # auto-merge could merge after the job ends, and then no workflow starts on main.
