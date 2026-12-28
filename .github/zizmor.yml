@@ -1,0 +1,5 @@
+# Dependabot waits five days, not the seven that zizmor expects by default.
+rules:
+  dependabot-cooldown:
+    config:
+      days: 5
