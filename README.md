@@ -29,6 +29,7 @@ Each Dependabot update waits for a five-day cooldown.
 The `dependabot-auto-merge.yml` workflow merges each pull request that has only Dependabot commits, after the required checks pass.
 The action pins are in `.github/actions/`, so the token of the workflow job can merge their updates.
 That job waits for 20 minutes. If the checks pass later, run the job again.
+It deletes the merged branch, because GitHub does not do that for this token.
 A merge with that token does not start the workflows on `main`, so a second job starts them.
 Keep each action pin in `.github/actions/`: the workflow does not merge a change to a workflow file.
 

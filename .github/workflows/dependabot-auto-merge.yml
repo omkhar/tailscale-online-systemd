@@ -98,16 +98,33 @@ jobs:
             if answer="$(gh api -X PUT "${PULL}/merge" -f merge_method=squash -f sha="${SHA}" 2>&1)"; then
               echo "merged=true" >> "${GITHUB_OUTPUT}"; exit 0
             fi
-            state="$(gh api "${PULL}" --jq 'if .merged then "merged" else .state end')" || state=unknown
+            state="$(gh api "${PULL}" --jq 'if .merged then "merged by \(.merged_by.login)" else .state end')" || state=unknown
             case "${state}" in
-              merged) echo "merged=true" >> "${GITHUB_OUTPUT}"; exit 0 ;;
-              closed) exit 0 ;;
+              "merged by github-actions[bot]") echo "merged=true" >> "${GITHUB_OUTPUT}"; exit 0 ;;
+              # The merge of a person starts the workflows itself.
+              merged* | closed) exit 0 ;;
             esac
             sleep 15
           done
           printf '%s\n' "${answer}" >&2
           echo "::error::The pull request did not merge in 20 minutes. Run this job again after the checks pass."
           exit 1
+      # GitHub does not delete the branch after a merge with this token, and Dependabot does so only at times.
+      - name: Delete the merged branch
+        if: steps.merge.outputs.merged == 'true'
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          URL: ${{ github.server_url }}/${{ github.repository }}.git
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        # The lease names the merged commit, so a branch with newer work stays. The empty repository holds no code.
+        run: |
+          if [[ "${BRANCH}" != dependabot/* ]]; then exit 0; fi
+          git init -q
+          git -c credential.helper='!gh auth git-credential' push --force-with-lease="refs/heads/${BRANCH}:${SHA}" \
+            "${URL}" ":refs/heads/${BRANCH}" || echo "::notice::The branch was not deleted. The lines above say why."
 
   # A merge with the token of a job starts no push workflow. A dispatch is the exception.
   main-workflows:
@@ -117,18 +134,27 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
-      actions: write # Start the workflows.
+      actions: write # Read the runs and start the workflows.
+      contents: read # Read the head of main.
     steps:
       - name: Start each workflow that a push to main starts
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          MAIN: repos/${{ github.repository }}/commits/heads/main
         run: |
           failed=0
           for workflow in validate.yml zizmor.yml; do
             for attempt in 1 2 3 4 5; do
-              if gh workflow run "${workflow}" --ref main; then continue 2; fi
+              # A run starts on the head of main. When main moved on, that commit holds this update too.
+              # The pause lets a push to that head, or an earlier try, show its run, so that it gets no second one.
+              head="$(gh api "${MAIN}" --jq .sha)" || head=unknown
               sleep "$((attempt * 5))"
+              runs="$(gh api "repos/${GH_REPO}/actions/workflows/${workflow}/runs?branch=main&head_sha=${head}" \
+                --jq '[.workflow_runs[] | select(.event != "pull_request")] | length')" || continue
+              if [[ "${runs}" != 0 ]]; then continue 2; fi
+              if [[ "$(gh api "${MAIN}" --jq .sha)" != "${head}" ]]; then continue; fi
+              if gh workflow run "${workflow}" --ref main; then continue 2; fi
             done
             echo "::error::${workflow} did not start on main."
             failed=1
